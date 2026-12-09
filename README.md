@@ -5,6 +5,9 @@ a racetrack and estimates lap time, given only the track's centerline
 geometry and width. I built it as a personal project to explore optimization
 methods applied to autonomous/motorsport systems.
 
+**Technical report (PDF):** [English](report/racing_line_report_en.pdf) ·
+[Français](report/racing_line_report_fr.pdf)
+
 ![Minimum-curvature racing line at Monza](results/monza_racing_line.png)
 
 ## What it does
@@ -173,6 +176,7 @@ python racing_line.py --help       # all options
 
 python benchmark.py                # all five tracks + TUM comparison -> results/benchmark.md
 python check_exact.py Budapest     # compare with an exact solver (slow, ~1-5 min)
+python report/make_figures.py      # the two extra figures used in the report
 ```
 
 `racing_line.py` computes the minimum-curvature racing line, estimates its
