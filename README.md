@@ -183,6 +183,7 @@ python racing_line.py --help       # all options
 python benchmark.py                # all five tracks + TUM comparison -> results/benchmark.md
 python check_exact.py Budapest     # compare with an exact solver (slow, ~1-5 min)
 python report/make_figures.py      # the two extra figures used in the report
+python video/make_video.py         # the ~75 s demo video (needs ffmpeg, or: pip install imageio-ffmpeg)
 ```
 
 `racing_line.py` computes the minimum-curvature racing line, estimates its
