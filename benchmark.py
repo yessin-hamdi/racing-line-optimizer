@@ -1,0 +1,179 @@
+"""
+Run the optimizer on the benchmark tracks and write every number used in the
+README and the report to results/benchmark.md.
+
+For each track it reports:
+  1. the optimized racing line vs the centerline (same speed model),
+  2. the optimized racing line vs TUM's own minimum-curvature raceline
+     (from the racetrack-database "racelines" folder, same speed model),
+  3. how much the improvement changes if braking is reduced from 25 to 15 m/s^2,
+  4. what happens with scipy's default L-BFGS-B tolerances instead of the
+     tight ones used by racing_line.py.
+"""
+import argparse
+import platform
+import subprocess
+import time
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import scipy
+from scipy.spatial import cKDTree
+
+import racing_line as rl
+
+TRACKS = ["Monza", "Nuerburgring", "Budapest", "Silverstone", "Spa"]
+DISPLAY = {"Nuerburgring": "Nürburgring"}
+
+
+def load_tum_raceline(path):
+    line = pd.read_csv(path, comment="#", names=["x_m", "y_m"])
+    x, y = line["x_m"].values, line["y_m"].values
+    if np.hypot(x[0] - x[-1], y[0] - y[-1]) < 0.1:  # drop duplicated closing point
+        x, y = x[:-1], y[:-1]
+    return x, y
+
+
+def database_commit(db_dir):
+    try:
+        out = subprocess.run(["git", "-C", str(db_dir), "log", "-1",
+                              "--format=%h (%ad)", "--date=short"],
+                             capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def plot_overlay(out, tum_x, tum_y, name, save_path):
+    plt.figure(figsize=(10, 8))
+    plt.plot(*out["left"], linewidth=0.8, color="grey")
+    plt.plot(*out["right"], linewidth=0.8, color="grey", label="Track edges")
+    plt.plot(tum_x, tum_y, linewidth=1.2, color="tab:orange", label="TUM raceline")
+    plt.plot(out["racing_x"], out["racing_y"], linewidth=1.2, color="black",
+             linestyle="--", label="This project (racing_line.py)")
+    plt.axis("equal")
+    plt.title(f"{name} — this project vs TUM minimum-curvature raceline")
+    plt.xlabel("x (m)")
+    plt.ylabel("y (m)")
+    plt.legend()
+    plt.savefig(save_path)
+    plt.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser.add_argument("--db-dir", default="data/racetrack-database",
+                        help="folder of the cloned TUM racetrack-database")
+    args = parser.parse_args()
+    db = Path(args.db_dir)
+    Path("results").mkdir(exist_ok=True)
+
+    rows_main, rows_tum, rows_sens, rows_tol = [], [], [], []
+    for track in TRACKS:
+        name = DISPLAY.get(track, track)
+        print(f"Running {name}...")
+        t0 = time.perf_counter()
+        out = rl.solve_track(db / "tracks" / f"{track}.csv")
+        dt = time.perf_counter() - t0
+        res, m, mc = out["result"], out["metrics"], out["metrics_centerline"]
+        imp = rl.improvement_pct(mc["lap_time_s"], m["lap_time_s"])
+        rows_main.append(
+            f"| {name} | {m['length_m']:.2f} | {m['lap_time_s']:.2f} | "
+            f"{m['avg_speed_kmh']:.2f} | {mc['lap_time_s']:.2f} | {imp:.2f}% | "
+            f"{res.nit} | {dt:.1f} |"
+        )
+
+        # Comparison with TUM's raceline, evaluated with the same speed model
+        tum_x, tum_y = load_tum_raceline(db / "racelines" / f"{track}.csv")
+        _, _, mt = rl.lap_metrics(tum_x, tum_y)
+        gap = (m["lap_time_s"] - mt["lap_time_s"]) / mt["lap_time_s"] * 100
+        dist, _ = cKDTree(np.column_stack([tum_x, tum_y])).query(
+            np.column_stack([out["racing_x"], out["racing_y"]]))
+        rows_tum.append(
+            f"| {name} | {m['lap_time_s']:.2f} | {mt['lap_time_s']:.2f} | "
+            f"{gap:+.2f}% | {dist.mean():.2f} | {dist.max():.2f} |"
+        )
+        plot_overlay(out, tum_x, tum_y, name,
+                     f"results/{track.lower()}_vs_tum.png")
+
+        # Sensitivity of the improvement to the braking limit
+        _, _, m15 = rl.lap_metrics(out["racing_x"], out["racing_y"], a_brake=15.0)
+        _, _, mc15 = rl.lap_metrics(out["x"], out["y"], a_brake=15.0)
+        imp15 = rl.improvement_pct(mc15["lap_time_s"], m15["lap_time_s"])
+        rows_sens.append(
+            f"| {name} | {imp:.2f}% | {m15['lap_time_s']:.2f} | "
+            f"{mc15['lap_time_s']:.2f} | {imp15:.2f}% |"
+        )
+
+        # Same problem with scipy's default solver tolerances
+        out_d = rl.solve_track(db / "tracks" / f"{track}.csv", tight=False)
+        rd = out_d["result"]
+        shift = np.max(np.hypot(out_d["racing_x"] - out["racing_x"],
+                                out_d["racing_y"] - out["racing_y"]))
+        rows_tol.append(
+            f"| {name} | {rd.nit} | {rd.fun:.4f} | {res.nit} | {res.fun:.4f} | "
+            f"{out_d['metrics']['lap_time_s']:.2f} | {m['lap_time_s']:.2f} | {shift:.2f} |"
+        )
+
+    lines = [
+        "# Benchmark results",
+        "",
+        "Generated by `python benchmark.py`.",
+        "",
+        f"- TUM racetrack-database commit: {database_commit(db)}",
+        f"- Python {platform.python_version()}, numpy {np.__version__}, "
+        f"scipy {scipy.__version__}, pandas {pd.__version__}",
+        f"- Parameters: lateral {rl.A_LAT_MAX} m/s², acceleration {rl.A_ACCEL_MAX} m/s², "
+        f"braking {rl.A_BRAKE_MAX} m/s², top speed {rl.V_TOP} m/s, "
+        f"vehicle width {rl.W_VEH} m",
+        "- Improvement = lap-time reduction of the optimized line vs the centerline, "
+        "both evaluated with the same speed model.",
+        "",
+        "## 1. Optimized racing line vs centerline",
+        "",
+        "| Track | Length (m) | Lap time (s) | Avg speed (km/h) | Centerline lap (s) "
+        "| Improvement | Solver iterations | Run time (s) |",
+        "|---|---|---|---|---|---|---|---|",
+        *rows_main,
+        "",
+        "Run time covers optimisation and speed profiles, and depends on the machine.",
+        "",
+        "## 2. Comparison with TUM's minimum-curvature raceline (same speed model)",
+        "",
+        "| Track | This project (s) | TUM raceline (s) | Gap | Mean distance (m) "
+        "| Max distance (m) |",
+        "|---|---|---|---|---|---|",
+        *rows_tum,
+        "",
+        "Gap = how much slower this project's line is than TUM's line. "
+        "Distance = distance from each point of this project's line to the "
+        "nearest point of TUM's line.",
+        "",
+        "## 3. Sensitivity to the braking limit (25 → 15 m/s²)",
+        "",
+        "| Track | Improvement at 25 m/s² | Lap at 15 m/s² (s) | Centerline at 15 m/s² (s) "
+        "| Improvement at 15 m/s² |",
+        "|---|---|---|---|---|",
+        *rows_sens,
+        "",
+        "## 4. Solver tolerance: scipy defaults vs the tight settings used",
+        "",
+        "| Track | Iterations (default) | Cost (default) | Iterations (tight) "
+        "| Cost (tight) | Lap (default, s) | Lap (tight, s) | Max line shift (m) |",
+        "|---|---|---|---|---|---|---|---|",
+        *rows_tol,
+        "",
+        "Cost = discrete bending energy (lower is better). Max line shift = largest "
+        "distance between the two solutions at the same track point.",
+        "",
+    ]
+    Path("results/benchmark.md").write_text("\n".join(lines), encoding="utf-8")
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()
