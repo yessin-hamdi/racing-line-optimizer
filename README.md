@@ -6,7 +6,8 @@ geometry and width. I built it as a personal project to explore optimization
 methods applied to autonomous/motorsport systems.
 
 **Technical report (PDF):** [English](report/racing_line_report_en.pdf) ·
-[Français](report/racing_line_report_fr.pdf)
+[Français](report/racing_line_report_fr.pdf) ·
+**Demo video:** [YouTube (74 s)](https://youtu.be/XqIZ9ilR01U)
 
 ![Minimum-curvature racing line at Monza](results/monza_racing_line.png)
 
