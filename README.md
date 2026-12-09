@@ -127,7 +127,7 @@ reasons:
   a 0.8 m car recovers 0.3–1.0 s per lap, so this explains only part of the
   gap.
 - **Curvature peaks where points bunch up.** My line has local curvature
-  peaks 2–4.4 times higher than the maximum on TUM's line, which set much lower
+  peaks 1.9–4.4 times higher than the maximum on TUM's line, which set much lower
   minimum speeds (34–43 km/h vs 59–74 km/h). At those peaks, the line's
   points are only about 2.5–3.5 m apart instead of about 5 m. A second
   difference behaves roughly like curvature × spacing², so where points
