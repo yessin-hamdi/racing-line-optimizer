@@ -1,10 +1,19 @@
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-from scipy.sparse import diags
-from scipy.optimize import minimize
 import argparse
 from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy.optimize import minimize
+from scipy.sparse import diags
+
+# Vehicle / speed-model parameters (simplified, NOT calibrated to a real car;
+# see "Physical parameters" in the README).
+A_LAT_MAX = 15.0    # lateral (cornering) acceleration limit, m/s^2 (~1.5 g)
+A_ACCEL_MAX = 10.0  # longitudinal acceleration limit, m/s^2 (~1.0 g)
+A_BRAKE_MAX = 25.0  # braking deceleration limit, m/s^2 (~2.5 g)
+V_TOP = 100.0       # top speed, m/s (360 km/h)
+W_VEH = 2.0         # vehicle width, m
 
 
 def load_track(csv_path):
@@ -67,7 +76,15 @@ def build_second_diff_matrix(n_points):
     L[-1, 0] = 1
     return L.tocsr()
 
-def optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L, w_veh=2.0):
+
+def optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L, w_veh=W_VEH,
+                         tight=True):
+    """
+    Find the lateral offsets alpha (along the normal n) that minimise the
+    discrete bending energy sum(|L p|^2) of the path p = centerline + alpha*n,
+    subject to the car staying on track. This is a convex quadratic problem
+    with simple bounds, solved here with L-BFGS-B.
+    """
     n_points = len(x)
     c_x = L @ x
     c_y = L @ y
@@ -95,12 +112,21 @@ def optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L, w_veh=2.0):
     bounds = list(zip(-w_right_adj, w_left_adj))
     alpha_init = np.zeros(n_points)
 
+    # The problem is badly conditioned (the cost is very flat in some
+    # directions), so scipy's default tolerances stop L-BFGS-B before the
+    # optimum. These tighter tolerances reach the exact minimum (checked
+    # against a bounded least-squares solver) in a few seconds.
+    # tight=False keeps scipy's defaults (used only for comparison).
+    options = ({"ftol": 1e-15, "gtol": 1e-10,
+                "maxiter": 100_000, "maxfun": 200_000} if tight else {})
     result = minimize(
         cost_and_grad, alpha_init,
-        method="L-BFGS-B", jac=True, bounds=bounds
+        method="L-BFGS-B", jac=True, bounds=bounds, options=options
     )
     return result
-def compute_speed_profile(x, y, a_y_max=15.0):
+
+
+def compute_speed_profile(x, y, a_y_max=A_LAT_MAX):
     """
     Compute the maximum cornering speed at each point along a path,
     based purely on lateral grip limits (v_max = sqrt(a_y_max * R)).
@@ -109,15 +135,17 @@ def compute_speed_profile(x, y, a_y_max=15.0):
     cornering constraint.
     """
     curvature = compute_curvature(x, y)
-
-   
     curvature_safe = np.maximum(np.abs(curvature), 1e-6)
 
     R = 1 / curvature_safe
     v_max = np.sqrt(a_y_max * R)
+    return v_max
 
-    return v_max, R
-def apply_acceleration_limits(v_max, x, y, a_max=10.0, a_brake=25.0, v_top_speed=100.0, n_laps=3):
+
+def apply_acceleration_limits(v_max, x, y, a_max=A_ACCEL_MAX,
+                              a_brake=A_BRAKE_MAX, v_top_speed=V_TOP,
+                              n_laps=3):
+    """Forward (acceleration) and backward (braking) sweep plus top-speed cap."""
     n = len(v_max)
     v_profile = np.minimum(v_max, v_top_speed).copy()
 
@@ -140,20 +168,7 @@ def apply_acceleration_limits(v_max, x, y, a_max=10.0, a_brake=25.0, v_top_speed
 
     return v_profile
 
-def plot_result(x, y, left, right, racing_x, racing_y, track_name, save_path):
-    """Plot centerline, edges, and optimized racing line."""
-    plt.figure(figsize=(10, 8))
-    plt.plot(x, y, linewidth=1, color="blue", alpha=0.5, label="Centerline")
-    plt.plot(*left, linewidth=1, color="green", label="Left edge")
-    plt.plot(*right, linewidth=1, color="red", label="Right edge")
-    plt.plot(racing_x, racing_y, linewidth=1.5, color="black", label="Optimized racing line")
-    plt.axis("equal")
-    plt.title(f"{track_name} — Minimum-Curvature Racing Line")
-    plt.xlabel("x (m)")
-    plt.ylabel("y (m)")
-    plt.legend()
-    plt.savefig(save_path)
-    plt.show()
+
 def compute_metrics(x, y, v_profile):
     """
     Compute summary metrics for a path + its speed profile:
@@ -175,6 +190,75 @@ def compute_metrics(x, y, v_profile):
     }
 
 
+def lap_metrics(x, y, a_brake=A_BRAKE_MAX):
+    """Speed profile + metrics for any closed path, with the same speed model."""
+    v_max = compute_speed_profile(x, y)
+    v_profile = apply_acceleration_limits(v_max, x, y, a_brake=a_brake)
+    return v_max, v_profile, compute_metrics(x, y, v_profile)
+
+
+def solve_track(csv_path, tight=True):
+    """Load a track, optimise the racing line and evaluate both lines."""
+    track = load_track(csv_path)
+    x = track["x_m"].values
+    y = track["y_m"].values
+    w_right = track["w_tr_right_m"].values
+    w_left = track["w_tr_left_m"].values
+
+    left, right, (n_x, n_y) = compute_edges(x, y, w_left, w_right)
+    L = build_second_diff_matrix(len(x))
+
+    result = optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L,
+                                  tight=tight)
+    racing_x = x + result.x * n_x
+    racing_y = y + result.x * n_y
+
+    v_max, v_profile, metrics = lap_metrics(racing_x, racing_y)
+    _, _, metrics_centerline = lap_metrics(x, y)
+
+    return {
+        "x": x, "y": y, "left": left, "right": right,
+        "racing_x": racing_x, "racing_y": racing_y,
+        "result": result,
+        "v_max": v_max, "v_profile": v_profile,
+        "metrics": metrics, "metrics_centerline": metrics_centerline,
+    }
+
+
+def improvement_pct(lap_reference, lap_new):
+    """Lap-time reduction of lap_new relative to lap_reference, in %."""
+    return (lap_reference - lap_new) / lap_reference * 100
+
+
+def plot_result(x, y, left, right, racing_x, racing_y, track_name, save_path):
+    """Plot centerline, edges, and optimized racing line."""
+    plt.figure(figsize=(10, 8))
+    plt.plot(x, y, linewidth=1, color="blue", alpha=0.5, label="Centerline")
+    plt.plot(*left, linewidth=1, color="green", label="Left edge")
+    plt.plot(*right, linewidth=1, color="red", label="Right edge")
+    plt.plot(racing_x, racing_y, linewidth=1.5, color="black", label="Optimized racing line")
+    plt.axis("equal")
+    plt.title(f"{track_name} — Minimum-Curvature Racing Line")
+    plt.xlabel("x (m)")
+    plt.ylabel("y (m)")
+    plt.legend()
+    plt.savefig(save_path)
+
+
+def plot_speed_profile(racing_x, racing_y, v_max, v_profile, track_name, save_path):
+    """Plot the cornering-only limit and the final speed profile vs distance."""
+    ds = np.hypot(np.roll(racing_x, -1) - racing_x, np.roll(racing_y, -1) - racing_y)
+    s = np.concatenate([[0.0], np.cumsum(ds)[:-1]])
+
+    plt.figure(figsize=(12, 5))
+    plt.plot(s, np.minimum(v_max * 3.6, 500), label="Cornering limit only", alpha=0.5)
+    plt.plot(s, v_profile * 3.6, label="With acceleration/braking limits", linewidth=1.5)
+    plt.title(f"{track_name} — Speed Profile")
+    plt.xlabel("Distance along the lap (m)")
+    plt.ylabel("Speed (km/h)")
+    plt.ylim(0, 500)
+    plt.legend()
+    plt.savefig(save_path)
 
 
 def main():
@@ -188,6 +272,10 @@ def main():
     parser.add_argument(
         "--data-dir", default="data/racetrack-database/tracks",
         help="folder containing the TUM track CSV files"
+    )
+    parser.add_argument(
+        "--show", action="store_true",
+        help="open the plots in a window (they are always saved to results/)"
     )
     args = parser.parse_args()
 
@@ -203,62 +291,37 @@ def main():
             print("No track files found. Did you clone the TUM racetrack-database into data/?")
         return
 
-
-    track = load_track(csv_path)
-    x = track["x_m"].values
-    y = track["y_m"].values
-    w_right = track["w_tr_right_m"].values
-    w_left = track["w_tr_left_m"].values
-
-    left, right, (n_x, n_y) = compute_edges(x, y, w_left, w_right)
-
-    curvature = compute_curvature(x, y)
-    print(f"Max curvature: {curvature.max():.5f}")
-    print(f"Min curvature: {curvature.min():.5f}")
-
-    L = build_second_diff_matrix(len(x))
-
-    result = optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L)
+    out = solve_track(csv_path)
+    result = out["result"]
     print("Optimization success:", result.success)
     print("Message:", result.message)
     print("Iterations:", result.nit)
     print("Final cost:", result.fun)
 
-    alpha_opt = result.x
-    racing_x = x + alpha_opt * n_x
-    racing_y = y + alpha_opt * n_y
-
-    Path("results").mkdir(exist_ok=True)
-    plot_result(x, y, left, right, racing_x, racing_y, track_name,
-                f"results/{track_name.lower()}_racing_line.png")
-
-    v_max, R = compute_speed_profile(racing_x, racing_y)
-    v_profile = apply_acceleration_limits(v_max, racing_x, racing_y)
-    metrics = compute_metrics(racing_x, racing_y, v_profile)
     print("\n--- Metrics (optimized racing line) ---")
-    for key, value in metrics.items():
+    for key, value in out["metrics"].items():
         print(f"{key}: {value:.2f}")
-        # --- Compare against the centerline (unoptimized baseline) ---
-    v_max_centerline, _ = compute_speed_profile(x, y)
-    v_profile_centerline = apply_acceleration_limits(v_max_centerline, x, y)
-    metrics_centerline = compute_metrics(x, y, v_profile_centerline)
 
+    # --- Compare against the centerline (unoptimized baseline) ---
     print("\n--- Metrics (centerline, unoptimized) ---")
-    for key, value in metrics_centerline.items():
+    for key, value in out["metrics_centerline"].items():
         print(f"{key}: {value:.2f}")
 
-    improvement = (metrics_centerline["lap_time_s"] - metrics["lap_time_s"]) / metrics_centerline["lap_time_s"] * 100
+    improvement = improvement_pct(out["metrics_centerline"]["lap_time_s"],
+                                  out["metrics"]["lap_time_s"])
     print(f"\nLap time improvement from optimization: {improvement:.2f}%")
 
-    plt.figure(figsize=(12, 5))
-    plt.plot(v_max * 3.6, label="Cornering limit only", alpha=0.5)
-    plt.plot(v_profile * 3.6, label="With acceleration/braking limits", linewidth=1.5)
-    plt.title(f"{track_name} — Speed Profile")
-    plt.xlabel("Point index (along track)")
-    plt.ylabel("Speed (km/h)")
-    plt.legend()
-    plt.savefig(f"results/{track_name.lower()}_speed_profile.png")
-    plt.show()
+    Path("results").mkdir(exist_ok=True)
+    plot_result(out["x"], out["y"], out["left"], out["right"],
+                out["racing_x"], out["racing_y"], track_name,
+                f"results/{track_name.lower()}_racing_line.png")
+    plot_speed_profile(out["racing_x"], out["racing_y"], out["v_max"],
+                       out["v_profile"], track_name,
+                       f"results/{track_name.lower()}_speed_profile.png")
+    if args.show:
+        plt.show()
+    plt.close("all")
+
 
 if __name__ == "__main__":
     main()
