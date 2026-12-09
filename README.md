@@ -35,8 +35,9 @@ which lap time, average speed and other metrics are computed.
 - The resulting problem is a convex quadratic program with simple bounds. It
   is solved with `scipy.optimize.minimize` (L-BFGS-B) and an analytically
   derived gradient. The problem is badly conditioned, so scipy's default
-  tolerances stop the solver early (table 4 in
-  [`results/benchmark.md`](results/benchmark.md)). The code uses tighter
+  tolerances stop the solver early, at a point that even differs between
+  computers (table 4 in [`results/benchmark.md`](results/benchmark.md)
+  and [`results/benchmark_linux.md`](results/benchmark_linux.md)). The code uses tighter
   tolerances, and `check_exact.py` confirms that the result then matches an
   exact bounded least-squares solution (on Budapest the costs agree to a
   relative difference of about 4e-13).
@@ -82,7 +83,12 @@ percentage points on the five tracks below (table 3 in
 
 All numbers below are produced by `python benchmark.py`, which writes them
 to [`results/benchmark.md`](results/benchmark.md). Track data: TUM
-racetrack-database, commit `e59595d` (2021-09-18).
+racetrack-database, commit `e59595d` (2021-09-18). The reference run is on
+my PC (Windows 11, Python 3.14);
+[`results/benchmark_linux.md`](results/benchmark_linux.md) is the same
+benchmark on a Linux machine as a cross-check. All results agree; only the
+solver iteration counts, the run times and the deliberately unconverged
+runs of table 4 differ.
 
 **Improvement** is the lap-time reduction of the optimized line compared
 with driving the centerline, with both lines evaluated by the same speed
@@ -200,12 +206,13 @@ Working proof of concept. Known simplifications:
 
 - **Dedicated QP solver.** The optimization is a convex quadratic program
   with bounds on each variable. L-BFGS-B is a general-purpose method: with
-  scipy's default tolerances it stopped after 552–4,402 iterations, before
-  reaching the optimum (the line moved by up to 6.8 m once properly
-  converged, although lap times changed by 0.05 s at most); with the tighter
-  tolerances used now it needs about 7,000–16,000 iterations (table 4 in
-  `results/benchmark.md`). A dedicated QP solver would solve the problem
-  exactly in far fewer steps.
+  scipy's default tolerances it stopped before reaching the optimum, after
+  988–4,608 iterations on my PC, and where it stopped depended on the
+  machine (this is why the first version of this README could not be
+  reproduced elsewhere). With the tighter tolerances used now it needs about
+  7,000–16,000 iterations and gives the same result on both machines
+  (table 4 in `results/benchmark.md` and `results/benchmark_linux.md`). A
+  dedicated QP solver would solve the problem exactly in far fewer steps.
 - **Uneven point spacing.** The bending-energy term uses plain second
   differences, which approximate curvature only when points are evenly
   spaced. The centerline spacing is about 5 m, but moving points sideways
