@@ -119,8 +119,23 @@ in the TUM racetrack-database, evaluating both with my speed model:
 | Spa | 123.51 | 121.61 | +1.56% | 1.38 | 5.00 |
 
 My line stays on average 1.2–1.8 m from TUM's, but it is 1.2–2.7% slower
-on every track. Likely reasons are TUM's spline-based geometry (smoother
-curvature) and their iterative refinement. I did not isolate the cause.
+on every track. Tables 5 and 6 in `results/benchmark.md` show two measurable
+reasons:
+
+- **Safety margin.** My line always keeps 1 m from the edge (half of the
+  2 m car width); TUM's comes within 0.2–0.4 m. Re-running my optimizer with
+  a 0.8 m car recovers 0.3–1.0 s per lap, so this explains only part of the
+  gap.
+- **Curvature peaks where points bunch up.** My line has local curvature
+  peaks 2–4.4 times higher than the maximum on TUM's line, which set much lower
+  minimum speeds (34–43 km/h vs 59–74 km/h). At those peaks, the line's
+  points are only about 2.5–3.5 m apart instead of about 5 m. A second
+  difference behaves roughly like curvature × spacing², so where points
+  bunch up on the inside of a tight corner, the bending-energy cost
+  underestimates the real curvature and the optimizer has little reason to
+  avoid it. This is the "evenly spaced points" assumption failing in
+  practice (see *Future work*).
+
 Overlay plots are saved as `results/<track>_vs_tum.png`.
 
 ## Data
@@ -189,9 +204,11 @@ Working proof of concept. Known simplifications:
   exactly in far fewer steps.
 - **Uneven point spacing.** The bending-energy term uses plain second
   differences, which approximate curvature only when points are evenly
-  spaced. In the TUM data, spacing is about 5 m but varies slightly, and
-  moving points sideways changes it further. Resampling or using splines
-  would remove this assumption.
+  spaced. The centerline spacing is about 5 m, but moving points sideways
+  changes it: on the inside of tight corners it drops to about 2.5 m, and
+  that is exactly where my line has its curvature peaks (see the TUM
+  comparison above). Dividing by the local spacing, resampling, or using
+  splines as TUM does would remove this assumption.
 - **More realistic vehicle model**: downforce, a friction circle combining
   braking and cornering, speed-dependent acceleration, then calibration
   against a real car.

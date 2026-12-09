@@ -219,7 +219,7 @@ def solve_track(csv_path, tight=True):
     return {
         "x": x, "y": y, "left": left, "right": right,
         "racing_x": racing_x, "racing_y": racing_y,
-        "result": result,
+        "normals": (n_x, n_y), "result": result,
         "v_max": v_max, "v_profile": v_profile,
         "metrics": metrics, "metrics_centerline": metrics_centerline,
     }
@@ -242,7 +242,7 @@ def plot_result(x, y, left, right, racing_x, racing_y, track_name, save_path):
     plt.xlabel("x (m)")
     plt.ylabel("y (m)")
     plt.legend()
-    plt.savefig(save_path)
+    plt.savefig(save_path, dpi=150)
 
 
 def plot_speed_profile(racing_x, racing_y, v_max, v_profile, track_name, save_path):
@@ -258,7 +258,7 @@ def plot_speed_profile(racing_x, racing_y, v_max, v_profile, track_name, save_pa
     plt.ylabel("Speed (km/h)")
     plt.ylim(0, 500)
     plt.legend()
-    plt.savefig(save_path)
+    plt.savefig(save_path, dpi=150)
 
 
 def main():

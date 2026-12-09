@@ -8,7 +8,9 @@ For each track it reports:
      (from the racetrack-database "racelines" folder, same speed model),
   3. how much the improvement changes if braking is reduced from 25 to 15 m/s^2,
   4. what happens with scipy's default L-BFGS-B tolerances instead of the
-     tight ones used by racing_line.py.
+     tight ones used by racing_line.py,
+  5. the track data itself (number of points, spacing, narrowest width),
+  6. measurable differences between this project's line and TUM's.
 """
 import argparse
 import platform
@@ -60,7 +62,7 @@ def plot_overlay(out, tum_x, tum_y, name, save_path):
     plt.xlabel("x (m)")
     plt.ylabel("y (m)")
     plt.legend()
-    plt.savefig(save_path)
+    plt.savefig(save_path, dpi=150)
     plt.close()
 
 
@@ -72,7 +74,7 @@ def main():
     db = Path(args.db_dir)
     Path("results").mkdir(exist_ok=True)
 
-    rows_main, rows_tum, rows_sens, rows_tol = [], [], [], []
+    rows_main, rows_tum, rows_sens, rows_tol, rows_data, rows_diff = [], [], [], [], [], []
     for track in TRACKS:
         name = DISPLAY.get(track, track)
         print(f"Running {name}...")
@@ -87,6 +89,16 @@ def main():
             f"{res.nit} | {dt:.1f} |"
         )
 
+        # Track data statistics
+        x, y = out["x"], out["y"]
+        widths = rl.load_track(db / "tracks" / f"{track}.csv")
+        w_left, w_right = widths["w_tr_left_m"].values, widths["w_tr_right_m"].values
+        ds = np.hypot(np.roll(x, -1) - x, np.roll(y, -1) - y)
+        rows_data.append(
+            f"| {name} | {len(x)} | {ds.mean():.2f} | {ds.min():.2f} | {ds.max():.2f} | "
+            f"{(w_left + w_right).min():.2f} | {(w_left + w_right).max():.2f} |"
+        )
+
         # Comparison with TUM's raceline, evaluated with the same speed model
         tum_x, tum_y = load_tum_raceline(db / "racelines" / f"{track}.csv")
         _, _, mt = rl.lap_metrics(tum_x, tum_y)
@@ -99,6 +111,28 @@ def main():
         )
         plot_overlay(out, tum_x, tum_y, name,
                      f"results/{track.lower()}_vs_tum.png")
+
+        # Differences from TUM's line: margin to the track edge, curvature peaks,
+        # and lap time if this project's car were narrower (0.8 m instead of 2 m)
+        _, idx = cKDTree(np.column_stack([x, y])).query(np.column_stack([tum_x, tum_y]))
+        n_x, n_y = out["normals"]
+        tum_offset = (tum_x - x[idx]) * n_x[idx] + (tum_y - y[idx]) * n_y[idx]
+        tum_margin = np.minimum(w_left[idx] - tum_offset, w_right[idx] + tum_offset).min()
+        own_margin = np.minimum(w_left - out["result"].x, w_right + out["result"].x).min()
+        k_line = np.abs(rl.compute_curvature(out["racing_x"], out["racing_y"]))
+        k_own, c = k_line.max(), int(np.argmax(k_line))
+        ds_line = np.hypot(np.roll(out["racing_x"], -1) - out["racing_x"],
+                           np.roll(out["racing_y"], -1) - out["racing_y"])
+        ds_peak = (ds_line[c - 1] + ds_line[c]) / 2
+        k_tum = np.abs(rl.compute_curvature(tum_x, tum_y)).max()
+        L = rl.build_second_diff_matrix(len(x))
+        narrow = rl.optimize_racing_line(x, y, w_left, w_right, n_x, n_y, L, w_veh=0.8)
+        _, _, m_narrow = rl.lap_metrics(x + narrow.x * n_x, y + narrow.x * n_y)
+        rows_diff.append(
+            f"| {name} | {own_margin:.2f} | {tum_margin:.2f} | {k_own:.3f} | {k_tum:.3f} | "
+            f"{m['min_speed_kmh']:.1f} | {mt['min_speed_kmh']:.1f} | "
+            f"{ds_peak:.2f} | {ds_line.min():.2f} | {m_narrow['lap_time_s']:.2f} |"
+        )
 
         # Sensitivity of the improvement to the braking limit
         _, _, m15 = rl.lap_metrics(out["racing_x"], out["racing_y"], a_brake=15.0)
@@ -169,6 +203,31 @@ def main():
         "",
         "Cost = discrete bending energy (lower is better). Max line shift = largest "
         "distance between the two solutions at the same track point.",
+        "",
+        "## 5. Track data",
+        "",
+        "| Track | Points | Mean spacing (m) | Min spacing (m) | Max spacing (m) "
+        "| Narrowest width (m) | Widest width (m) |",
+        "|---|---|---|---|---|---|---|",
+        *rows_data,
+        "",
+        "## 6. Differences between this project's line and TUM's",
+        "",
+        "| Track | Min edge margin, this project (m) | Min edge margin, TUM (m) "
+        "| Max curvature, this project (1/m) | Max curvature, TUM (1/m) "
+        "| Min speed, this project (km/h) | Min speed, TUM (km/h) "
+        "| Point spacing at this project's curvature peak (m) "
+        "| Min point spacing on this project's line (m) | Lap with 0.8 m car (s) |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+        *rows_diff,
+        "",
+        "Edge margin = distance from the line to the nearest track edge (for TUM's line, "
+        "approximated by projecting onto the nearest centerline point's normal). "
+        "Curvature is computed the same way for both lines (three neighbouring points). "
+        "Point spacing at the peak = mean length of the two segments next to the point "
+        "of maximum curvature (the centerline spacing is about 5 m, table 5). "
+        "Last column: this project's optimizer re-run with a 0.8 m vehicle width, "
+        "everything else unchanged (compare with the 2 m result in table 1).",
         "",
     ]
     Path("results/benchmark.md").write_text("\n".join(lines), encoding="utf-8")
